@@ -58,9 +58,11 @@ Configuration is by environment variable:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `BLOODGATE_PORT` | `19100` | listen port (127.0.0.1 only) |
+| `BLOODGATE_PORT` | `19100` | listen port (127.0.0.1 only); invalid values exit with an error naming the variable |
 | `BLOODGATE_UPSTREAM_A` | `http://127.0.0.1:19101` | upstream A base URL (plain HTTP localhost only, enforced at startup) |
 | `BLOODGATE_UPSTREAM_B` | `http://127.0.0.1:19102` | upstream B base URL (plain HTTP localhost only, enforced at startup) |
+| `BLOODGATE_MODELS_A` | `default` | comma-separated model names advertised as `a/<name>` in `/v1/models` |
+| `BLOODGATE_MODELS_B` | `default` | comma-separated model names advertised as `b/<name>` in `/v1/models` |
 
 Try it with the bundled mock upstreams:
 
@@ -95,6 +97,14 @@ Kill mock A and send a model without a prefix to see the fallback to B.
 blood test
 blood check
 ```
+
+## Load test
+
+50 concurrent SSE streams and 50 concurrent non-streaming requests
+against a local threaded stub upstream: no failures, chunk spread
+preserved, starts queue behind the 2 workers. Numbers, setup, and
+honest limitations in [docs/load-test.md](docs/load-test.md);
+reproduce with `python3 tools/load_test.py ./bloodgate-bin`.
 
 ## Roadmap
 
