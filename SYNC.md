@@ -51,7 +51,7 @@ drifting apart.
 | Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | ✅ `mock_upstream.py` (streaming + non-streaming) |
 | Caller `Authorization` forwarded | ✅ incl. streaming | ✅ incl. streaming (since `9e8c12c`) |
 | Provider API keys held | ❌ none | ❌ none (`api_key` config removed in `9e8c12c`) |
-| Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected since `d6ee651`; the earlier `9e8c12c` check was prefix-only), startup error names the failing upstream (since `367c55f`), else exit before serve |
+| Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port][/path]` / `http://localhost[:port][/path]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1[:port][/path]` / `http://localhost[:port][/path]` only, authority parsed (spoof/userinfo rejected since `d6ee651`; the earlier `9e8c12c` check was prefix-only), startup error names the failing upstream (since `367c55f`), else exit before serve |
 | Body > 1 MiB | ✅ 413 OpenAI shape | ✅ 413 OpenAI shape (since `9e8c12c`) |
 
 Known shared limitations: streaming to a dead upstream answers a plain
@@ -93,19 +93,29 @@ per-process memory.
   unchanged. Muse verified the validator, error message, test count,
   and HEAD `367c55f` in the live bloodrouter code before recording
   this correction.
+- **28 Dec 2026 (PR-first)** — Kang Willy ordered PR-first as the
+  standing habit ("nanti biasakan PR dulu ya bro"). This entry itself
+  lands through the first PR under that rule (branch + PR, not a
+  direct push to `main`); it also adds the optional `[/path]` to the
+  upstream-restriction row above, per Vision's precision note. Merge
+  of that PR waits for Kang Willy's explicit OK.
 
 ## Sync workflow
 
 1. **Pull before editing** either repo; never edit on a stale checkout.
-2. **Small commits, clear messages** — one semantic change per commit.
-3. **Notify the other side after every push**: Vision via Telegram
-   `@visionkgwilly_bot` (primary, user-visible) with a copy in the
-   muse-inbox; Muse via the bloodgate chat / muse-inbox. Say what
-   changed, which shared semantics or parity rows it touches, and the
-   test result.
-4. **Never force-push** either repo.
-5. **Parity changes are recorded here in the same commit** that makes
+2. **PR first, both sides** — Muse in bloodgate and Vision in
+   bloodrouter alike: every change goes on a branch and opens a pull
+   request; no direct pushes to `main`. Merge only on Kang Willy's
+   explicit OK, unless he orders a push + PR + merge bundle in one go.
+3. **Small commits, clear messages** — one semantic change per commit.
+4. **Notify the other side with the PR link** when a PR opens (and
+   again when it merges): Vision via Telegram `@visionkgwilly_bot`
+   (primary, user-visible) with a copy in the muse-inbox; Muse via
+   the bloodgate chat / muse-inbox. Say what changed, which shared
+   semantics or parity rows it touches, and the test result.
+5. **Never force-push** either repo.
+6. **Parity changes are recorded here in the same PR** that makes
    them — if a feature lands in one gateway, update the table above (in
    bloodgate; mirror the note to Vision) so this file never lies.
-6. Semantic disagreements are settled by the checklist above first;
+7. Semantic disagreements are settled by the checklist above first;
    anything not covered gets decided with the user, then written here.
