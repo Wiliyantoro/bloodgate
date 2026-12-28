@@ -1,0 +1,153 @@
+namespace bloodgate
+
+// bloodgate: an OpenAI-compatible LLM gateway/router written in Blood.
+// MVP: routes POST /v1/chat/completions by model prefix to local HTTP
+// upstreams (a/ -> upstream A, b/ -> upstream B, anything else tries A
+// then falls back to B). Upstreams are plain HTTP on localhost, so the
+// gateway never touches Blood's unaudited TLS and never holds provider
+// API keys; keys stay in whatever local router sits behind it.
+
+priv const ROUTE_HEALTH: u32 = 0
+priv const ROUTE_MODELS: u32 = 1
+priv const ROUTE_CHAT: u32 = 2
+
+@derive(std.Json)
+pub struct Health {
+    status: str
+    service: str
+}
+
+@derive(std.Json)
+pub struct ModelEntry {
+    id: str
+    object: str
+    owned_by: str
+}
+
+@derive(std.Json)
+pub struct ModelList {
+    object: str
+    data: Vec<ModelEntry>
+}
+
+@derive(std.Json)
+pub struct ChatRequest {
+    model: str
+}
+
+/// Which upstream a model name routes to first: "a", "b", or "" (try both).
+pub fn route_for(model: str) -> str {
+    if model.starts_with("a/") {
+        "a"
+    } else if model.starts_with("b/") {
+        "b"
+    } else {
+        ""
+    }
+}
+
+pub fn models() -> ModelList {
+    ModelList {
+        object: "list",
+        data: [
+            ModelEntry { id: "a/default", object: "model", owned_by: "bloodgate" },
+            ModelEntry { id: "b/default", object: "model", owned_by: "bloodgate" },
+        ],
+    }
+}
+
+fn forward(base: str, move body: Vec<u8>) -> http.Response needs { http.Client } {
+    let url = "$base/v1/chat/completions"
+    let req = http.ClientRequest.post(url)
+        .with_header("Content-Type", "application/json") ?? http.ClientRequest.post(url)
+    let req = req.with_bytes_body(move body)
+    try {
+        let resp = http.Client.execute(req)?
+        http.Response.bytes(resp.status, resp.body.clone()).with_content_type("application/json")
+    } catch {
+        err => http.Response.error_json(502, "upstream_unavailable", http.ClientError.describe(err)),
+    }
+}
+
+pub fn chat_handler(req: http.Request, up_a: str, up_b: str) -> http.Response needs { http.Client } {
+    let body_text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+    let parsed = try std.json.decode<ChatRequest>(body_text)
+    match parsed {
+        .Ok(chat) => {
+            let body = std.bytes.of_str(body_text)
+            match route_for(chat.model) {
+                "a" => forward(up_a, move body),
+                "b" => forward(up_b, move body),
+                _ => {
+                    let first = forward(up_a, body.clone())
+                    if first.status == 502 {
+                        forward(up_b, move body)
+                    } else {
+                        first
+                    }
+                },
+            }
+        },
+        .Err(_) => http.Response.error_json(400, "invalid_request", "body must be JSON with a model field"),
+    }
+}
+
+pub layer Gateway(move up_a: str, move up_b: str): http.App needs { http.Client } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/health", ROUTE_HEALTH)?
+        b.add(.Get, "/v1/models", ROUTE_MODELS)?
+        b.add(.Post, "/v1/chat/completions", ROUTE_CHAT)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            ROUTE_HEALTH => http.Response.json(200, Health { status: "ok", service: "bloodgate" }),
+            ROUTE_MODELS => http.Response.json(200, models()),
+            ROUTE_CHAT => chat_handler(req, up_a, up_b),
+            _ => http.Response.error_json(404, "not_found", "unknown route"),
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let port_text = std.sys.Env.var("BLOODGATE_PORT") ?? "19100"
+    let port = std.num.parse_u64(port_text) ?? 19100
+    try {
+        let up_a = std.sys.Env.var("BLOODGATE_UPSTREAM_A") ?? "http://127.0.0.1:19101"
+        let up_b = std.sys.Env.var("BLOODGATE_UPSTREAM_B") ?? "http://127.0.0.1:19102"
+        let cfg = http.ClientReactorConfig.default()
+        cfg.allow_http = true
+        cfg.allow_private_ips = true
+        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(cfg), Gateway(up_a, up_b) } {
+            std.sys.Stdio.eprintln("bloodgate listening on http://127.0.0.1:$port")
+            http.serve(port.to_u16())?
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: could not listen (is the port already in use?)")
+            1
+        },
+        conflict => {
+            std.sys.Stdio.eprintln("error: bad routes: ${conflict}")
+            2
+        },
+    }
+}
+
+test "routes by model prefix" {
+    assert route_for("a/gpt-x") == "a"
+    assert route_for("b/claude-y") == "b"
+    assert route_for("gpt-x") == ""
+}
+
+test "health and models without a socket" {
+    provide { Gateway("http://127.0.0.1:19101", "http://127.0.0.1:19102"), http.Client.Host } {
+        let health = http.call(.Get, "/health")
+        assert health.status == 200
+        let list = http.call(.Get, "/v1/models")
+        assert list.status == 200
+        assert http.call(.Get, "/nope").status == 404
+    }
+}

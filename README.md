@@ -1,0 +1,78 @@
+# bloodgate
+
+An OpenAI-compatible LLM gateway/router written in [Blood](https://blood-lang.org),
+Anomaly's memory-safe systems language.
+
+bloodgate sits in front of local HTTP upstreams (for example a local
+9RouterX, LiteLLM, or any OpenAI-compatible server on localhost) and routes
+chat requests by model prefix:
+
+- `a/<model>` goes to upstream A
+- `b/<model>` goes to upstream B
+- any other model tries upstream A first and falls back to B
+
+Upstreams are plain HTTP on localhost, so bloodgate never touches Blood's
+unaudited TLS stack and never holds provider API keys. Keys stay in
+whatever local router sits behind it.
+
+> Blood is early pre-alpha with no backward compatibility before 1.0, and
+> its cryptography and TLS are unaudited. bloodgate is an experiment, not
+> production infrastructure. Built and tested against Blood 0.0.25.
+
+## Endpoints
+
+- `GET /health` — liveness
+- `GET /v1/models` — model list
+- `POST /v1/chat/completions` — OpenAI-compatible chat completions
+  (non-streaming), forwarded to the routed upstream
+
+## Run it
+
+Install Blood first, then:
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood build -o bloodgate-bin
+./bloodgate-bin
+```
+
+Configuration is by environment variable:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `BLOODGATE_PORT` | `19100` | listen port (127.0.0.1 only) |
+| `BLOODGATE_UPSTREAM_A` | `http://127.0.0.1:19101` | upstream A base URL |
+| `BLOODGATE_UPSTREAM_B` | `http://127.0.0.1:19102` | upstream B base URL |
+
+Try it with the bundled mock upstreams:
+
+```sh
+python3 mock_upstream.py A 19101 &
+python3 mock_upstream.py B 19102 &
+./bloodgate-bin &
+
+curl 127.0.0.1:19100/health
+curl 127.0.0.1:19100/v1/models
+curl -X POST 127.0.0.1:19100/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"a/default","messages":[{"role":"user","content":"hi"}]}'
+curl -X POST 127.0.0.1:19100/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"b/default","messages":[{"role":"user","content":"hi"}]}'
+```
+
+Kill mock A and send a model without a prefix to see the fallback to B.
+
+## Test
+
+```sh
+blood test
+blood check
+```
+
+## Roadmap
+
+- Streaming (SSE) passthrough
+- Per-key budget caps and usage accounting
+- More upstreams and routing rules
+- HTTPS upstreams once Blood's TLS is audited
