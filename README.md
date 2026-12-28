@@ -9,7 +9,15 @@ chat requests by model prefix:
 
 - `a/<model>` goes to upstream A
 - `b/<model>` goes to upstream B
-- any other model tries upstream A first and falls back to B
+- any other model tries upstream A first and falls back to B on transport
+  failure or 502/503/504 (never on 4xx, and not on 500, which may already
+  have billed tokens upstream)
+
+The routing prefix is stripped before forwarding, so upstreams see their
+own model names. Responses carry an `X-Bloodgate-Upstream` header naming
+the upstream that answered. Errors use the OpenAI error shape. Request
+bodies are capped at 1 MiB, and `stream: true` is rejected with a clear
+400 until SSE passthrough lands.
 
 Upstreams are plain HTTP on localhost, so bloodgate never touches Blood's
 unaudited TLS stack and never holds provider API keys. Keys stay in

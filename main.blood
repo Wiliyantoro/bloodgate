@@ -1,15 +1,18 @@
 namespace bloodgate
 
 // bloodgate: an OpenAI-compatible LLM gateway/router written in Blood.
-// MVP: routes POST /v1/chat/completions by model prefix to local HTTP
+// Routes POST /v1/chat/completions by model prefix to local HTTP
 // upstreams (a/ -> upstream A, b/ -> upstream B, anything else tries A
-// then falls back to B). Upstreams are plain HTTP on localhost, so the
-// gateway never touches Blood's unaudited TLS and never holds provider
-// API keys; keys stay in whatever local router sits behind it.
+// then falls back to B on transport failure or 502/503/504). The prefix
+// is stripped before forwarding, so upstreams see their own model names.
+// Upstreams are plain HTTP on localhost, so the gateway never touches
+// Blood's unaudited TLS and never holds provider API keys; keys stay in
+// whatever local router sits behind it.
 
 priv const ROUTE_HEALTH: u32 = 0
 priv const ROUTE_MODELS: u32 = 1
 priv const ROUTE_CHAT: u32 = 2
+priv const MAX_BODY_BYTES: u64 = 1048576
 
 @derive(std.Json)
 pub struct Health {
@@ -31,8 +34,22 @@ pub struct ModelList {
 }
 
 @derive(std.Json)
-pub struct ChatRequest {
-    model: str
+pub struct ErrorBody {
+    message: str
+    type: str
+    code: str
+}
+
+@derive(std.Json)
+pub struct ErrorEnvelope {
+    error: ErrorBody
+}
+
+/// OpenAI-shaped error: {"error":{"message":...,"type":...,"code":...}}
+pub fn api_error(status: u16, code: str, message: str) -> http.Response {
+    http.Response.json(status, ErrorEnvelope {
+        error: ErrorBody { message: message.clone(), type: "bloodgate_error", code: code.clone() },
+    })
 }
 
 /// Which upstream a model name routes to first: "a", "b", or "" (try both).
@@ -46,6 +63,48 @@ pub fn route_for(model: str) -> str {
     }
 }
 
+/// The model name the upstream should see: routing prefix stripped.
+pub fn upstream_model(model: str) -> str {
+    if route_for(model) == "" {
+        model.clone()
+    } else {
+        model[2..model.len()].clone()
+    }
+}
+
+/// Rebuild the request JSON with the model field replaced, preserving
+/// every other field byte-for-byte. Returns "" on malformed JSON.
+pub fn rewrite_model(body: str, new_model: str) -> str {
+    try {
+        let bytes = std.bytes.of_str(body)
+        let cursor = std.json.Cursor.new(bytes.view_of())
+        let out = std.bytes.Bytes.new()
+        out.push_str("{")
+        let first = true
+        while true {
+            let field = cursor.next_field()?
+            if field is .None { break }
+            let f = field ?? break
+            if !first { out.push_str(",") }
+            first = false
+            out.push_str("\"")
+            out.push_bytes(f.key_raw)
+            out.push_str("\":")
+            if (std.text.from_utf8_slice(f.key_raw) ?? "") == "model" {
+                out.push_str(std.json.encode(new_model))
+                f.value.skip_value()?
+            } else {
+                out.push_bytes(f.value.raw()?)
+            }
+        }
+        out.push_str("}")
+        out.to_str()?
+    } catch {
+        std.json.Bad { .. } => "",
+        std.Malformed { .. } => "",
+    }
+}
+
 pub fn models() -> ModelList {
     ModelList {
         object: "list",
@@ -56,39 +115,70 @@ pub fn models() -> ModelList {
     }
 }
 
-fn forward(base: str, move body: Vec<u8>) -> http.Response needs { http.Client } {
+fn forward(base: str, which: str, move body: Vec<u8>, auth: Option<str>) -> http.Response needs { http.Client } {
     let url = "$base/v1/chat/completions"
     let req = http.ClientRequest.post(url)
         .with_header("Content-Type", "application/json") ?? http.ClientRequest.post(url)
+    let req = if auth is .Some(token) {
+        match try req.with_header("Authorization", token) { .Ok(r) => r, .Err(_) => http.ClientRequest.post(url) }
+    } else {
+        req
+    }
     let req = req.with_bytes_body(move body)
     try {
         let resp = http.Client.execute(req)?
-        http.Response.bytes(resp.status, resp.body.clone()).with_content_type("application/json")
+        let ct = resp.header("content-type") ?? "application/json"
+        http.Response.bytes(resp.status, resp.body.clone())
+            .with_content_type(ct)
+            .with_header("X-Bloodgate-Upstream", which)
     } catch {
-        err => http.Response.error_json(502, "upstream_unavailable", http.ClientError.describe(err)),
+        err => api_error(502, "upstream_unavailable", http.ClientError.describe(err)),
     }
 }
 
+/// Fallback only when the upstream plausibly never processed the request:
+/// transport failure (our 502) or a gateway-class 5xx. A 4xx is the
+/// caller's error and a 500 may already have billed tokens upstream.
+pub fn should_fallback(status: u16) -> bool {
+    status == 502 || status == 503 || status == 504
+}
+
 pub fn chat_handler(req: http.Request, up_a: str, up_b: str) -> http.Response needs { http.Client } {
+    if req.body_bytes().len() > MAX_BODY_BYTES {
+        return api_error(413, "body_too_large", "request body exceeds 1 MiB")
+    }
     let body_text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-    let parsed = try std.json.decode<ChatRequest>(body_text)
-    match parsed {
-        .Ok(chat) => {
-            let body = std.bytes.of_str(body_text)
-            match route_for(chat.model) {
-                "a" => forward(up_a, move body),
-                "b" => forward(up_b, move body),
+    let cursor = std.json.Cursor.new(req.body_bytes())
+    let model = try cursor.opt_str("model")
+    match model {
+        .Ok(.Some(name)) => {
+            if name.is_empty() || upstream_model(name).is_empty() {
+                return api_error(400, "invalid_model", "model must not be empty")
+            }
+            let streaming = try cursor.opt_bool("stream")
+            if streaming is .Ok(.Some(true)) {
+                return api_error(400, "streaming_unsupported", "stream:true is not supported yet; send stream:false")
+            }
+            let rewritten = rewrite_model(body_text, upstream_model(name))
+            if rewritten.is_empty() {
+                return api_error(400, "invalid_request", "body must be a JSON object")
+            }
+            let body = std.bytes.of_str(rewritten)
+            let auth = req.header("authorization")
+            match route_for(name) {
+                "a" => forward(up_a, "a", move body, auth),
+                "b" => forward(up_b, "b", move body, auth),
                 _ => {
-                    let first = forward(up_a, body.clone())
-                    if first.status == 502 {
-                        forward(up_b, move body)
+                    let first = forward(up_a, "a", body.clone(), auth)
+                    if should_fallback(first.status) {
+                        forward(up_b, "b", move body, auth)
                     } else {
                         first
                     }
                 },
             }
         },
-        .Err(_) => http.Response.error_json(400, "invalid_request", "body must be JSON with a model field"),
+        _ => api_error(400, "invalid_request", "body must be JSON with a model field"),
     }
 }
 
@@ -105,7 +195,7 @@ pub layer Gateway(move up_a: str, move up_b: str): http.App needs { http.Client 
             ROUTE_HEALTH => http.Response.json(200, Health { status: "ok", service: "bloodgate" }),
             ROUTE_MODELS => http.Response.json(200, models()),
             ROUTE_CHAT => chat_handler(req, up_a, up_b),
-            _ => http.Response.error_json(404, "not_found", "unknown route"),
+            _ => api_error(404, "not_found", "unknown route"),
         }
     }
 }
@@ -140,14 +230,35 @@ test "routes by model prefix" {
     assert route_for("a/gpt-x") == "a"
     assert route_for("b/claude-y") == "b"
     assert route_for("gpt-x") == ""
+    assert upstream_model("a/gpt-x") == "gpt-x"
+    assert upstream_model("gpt-x") == "gpt-x"
 }
 
-test "health and models without a socket" {
+test "rewrite strips prefix and preserves other fields" {
+    let body = r#"{"model":"a/gpt-x","messages":[{"role":"user","content":"hi"}],"temperature":0.5}"#
+    let out = rewrite_model(body, "gpt-x")
+    assert out.contains(r#""model":"gpt-x""#)
+    assert out.contains(r#""temperature":0.5"#)
+    assert out.contains("hi")
+    assert rewrite_model("{oops", "x") == ""
+}
+
+test "fallback only on gateway-class failures" {
+    assert should_fallback(502)
+    assert should_fallback(503)
+    assert !should_fallback(400)
+    assert !should_fallback(500)
+    assert !should_fallback(200)
+}
+
+test "health, models, and error shape without a socket" {
     provide { Gateway("http://127.0.0.1:19101", "http://127.0.0.1:19102"), http.Client.Host } {
-        let health = http.call(.Get, "/health")
-        assert health.status == 200
-        let list = http.call(.Get, "/v1/models")
-        assert list.status == 200
+        assert http.call(.Get, "/health").status == 200
+        assert http.call(.Get, "/v1/models").status == 200
         assert http.call(.Get, "/nope").status == 404
+        let bad = http.call(.Post, "/v1/chat/completions", "Content-Type: application/json", "{oops")
+        assert bad.status == 400
+        let stream = http.call(.Post, "/v1/chat/completions", "Content-Type: application/json", r#"{"model":"a/x","stream":true}"#)
+        assert stream.status == 400
     }
 }
