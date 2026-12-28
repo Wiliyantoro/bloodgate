@@ -47,11 +47,11 @@ drifting apart.
 | Per-key budget / usage accounting | ❌ | ✅ in-memory per process, 429 when cap spent |
 | Own auth (401 for missing/unknown key) | ❌ (forwards `Authorization` only) | ✅ when keys are configured |
 | `X-*-Upstream` header | ✅ non-streaming only (piped SSE cannot carry it) | ✅ non-streaming only |
-| Unit tests | ✅ 6 (`blood test`) | ✅ 7 (`blood test`) |
+| Unit tests | ✅ 6 (`blood test`) | ✅ 8 (`blood test`) |
 | Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | ✅ `mock_upstream.py` (streaming + non-streaming) |
 | Caller `Authorization` forwarded | ✅ incl. streaming | ✅ incl. streaming (since `9e8c12c`) |
 | Provider API keys held | ❌ none | ❌ none (`api_key` config removed in `9e8c12c`) |
-| Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1` / `http://localhost` only, else exit before serve (since `9e8c12c`) |
+| Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected since `d6ee651`; the earlier `9e8c12c` check was prefix-only), startup error names the failing upstream (since `367c55f`), else exit before serve |
 | Body > 1 MiB | ✅ 413 OpenAI shape | ✅ 413 OpenAI shape (since `9e8c12c`) |
 
 Known shared limitations: streaming to a dead upstream answers a plain
@@ -80,6 +80,19 @@ per-process memory.
   `127.0.0.1` or `localhost`, optional valid port/path, spoof and
   userinfo forms rejected), with unit tests (6/6) and live reject/accept
   checks. Upstream restriction is now enforced at startup on both sides.
+- **28 Dec 2026 (correction)** — bloodgate's strict validator at
+  `80ec544` exposed that bloodrouter's `9e8c12c` startup check was
+  prefix-only (`starts_with`), so a spoof base such as
+  `http://127.0.0.1.evil.com` passed and the server started; the
+  earlier log entry above overstated that enforcement. Vision fixed
+  his side: `d6ee651` gives bloodrouter the same authority-parsed
+  `valid_upstream_base` (host exactly `127.0.0.1` or `localhost`,
+  port 1–65535, spoof/userinfo/query/fragment/bad ports rejected,
+  16 validator asserts) and `367c55f` makes the startup error name
+  the failing upstream. Bloodrouter tests are now 8/8, PR #1
+  unchanged. Muse verified the validator, error message, test count,
+  and HEAD `367c55f` in the live bloodrouter code before recording
+  this correction.
 
 ## Sync workflow
 
