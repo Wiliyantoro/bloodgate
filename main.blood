@@ -5,6 +5,9 @@ namespace bloodgate
 // upstreams (a/ -> upstream A, b/ -> upstream B, anything else tries A
 // then falls back to B on transport failure or 502/503/504). The prefix
 // is stripped before forwarding, so upstreams see their own model names.
+// stream:true is piped through incrementally as SSE chunks arrive from
+// the chosen upstream (a/ -> A, b/ -> B, no prefix -> A); once streaming
+// starts there is no fallback, matching the usual gateway limitation.
 // Upstreams are plain HTTP on localhost, so the gateway never touches
 // Blood's unaudited TLS and never holds provider API keys; keys stay in
 // whatever local router sits behind it.
@@ -143,86 +146,151 @@ pub fn should_fallback(status: u16) -> bool {
     status == 502 || status == 503 || status == 504
 }
 
-pub fn chat_handler(req: http.Request, up_a: str, up_b: str) -> http.Response needs { http.Client } {
-    if req.body_bytes().len() > MAX_BODY_BYTES {
-        return api_error(413, "body_too_large", "request body exceeds 1 MiB")
-    }
-    let body_text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
-    let cursor = std.json.Cursor.new(req.body_bytes())
-    let model = try cursor.opt_str("model")
-    match model {
-        .Ok(.Some(name)) => {
-            if name.is_empty() || upstream_model(name).is_empty() {
-                return api_error(400, "invalid_model", "model must not be empty")
-            }
-            let streaming = try cursor.opt_bool("stream")
-            if streaming is .Ok(.Some(true)) {
-                return api_error(400, "streaming_unsupported", "stream:true is not supported yet; send stream:false")
-            }
-            let rewritten = rewrite_model(body_text, upstream_model(name))
-            if rewritten.is_empty() {
-                return api_error(400, "invalid_request", "body must be a JSON object")
-            }
-            let body = std.bytes.of_str(rewritten)
-            let auth = req.header("authorization")
-            match route_for(name) {
-                "a" => forward(up_a, "a", move body, auth),
-                "b" => forward(up_b, "b", move body, auth),
-                _ => {
-                    let first = forward(up_a, "a", body.clone(), auth)
-                    if should_fallback(first.status) {
-                        forward(up_b, "b", move body, auth)
-                    } else {
-                        first
-                    }
-                },
-            }
-        },
-        _ => api_error(400, "invalid_request", "body must be JSON with a model field"),
-    }
+/// Which upstream a streaming request goes to. Streaming picks exactly
+/// one upstream up front (no prefix means A): once SSE bytes flow to the
+/// client there is no clean way to fall back mid-stream.
+pub fn stream_upstream(model: str) -> str {
+    if route_for(model) == "b" { "b" } else { "a" }
 }
 
-pub layer Gateway(move up_a: str, move up_b: str): http.App needs { http.Client } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/health", ROUTE_HEALTH)?
-        b.add(.Get, "/v1/models", ROUTE_MODELS)?
-        b.add(.Post, "/v1/chat/completions", ROUTE_CHAT)?
+fn stream_request(base: str, move body: Vec<u8>, auth: Option<str>) -> http.ClientRequest {
+    let url = "$base/v1/chat/completions"
+    let req = http.ClientRequest.post(url)
+        .with_header("Content-Type", "application/json") ?? http.ClientRequest.post(url)
+    let req = if auth is .Some(token) {
+        match try req.with_header("Authorization", token) { .Ok(r) => r, .Err(_) => http.ClientRequest.post(url) }
+    } else {
+        req
     }
+    req.with_bytes_body(move body).with_timeout(http.ClientTimeout.streaming())
+}
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        match req.route_id {
-            ROUTE_HEALTH => http.Response.json(200, Health { status: "ok", service: "bloodgate" }),
-            ROUTE_MODELS => http.Response.json(200, models()),
-            ROUTE_CHAT => chat_handler(req, up_a, up_b),
-            _ => api_error(404, "not_found", "unknown route"),
+pub layer WorkerHandler.Gw(move up_a: str, move up_b: str): http.WorkerHandler needs { http.Client } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.body_bytes().len() > MAX_BODY_BYTES {
+            return http.Outcome.Reply(api_error(413, "body_too_large", "request body exceeds 1 MiB"))
+        }
+        let body_text = std.text.from_utf8_slice(req.body_bytes()) ?? ""
+        let cursor = std.json.Cursor.new(req.body_bytes())
+        let model = try cursor.opt_str("model")
+        match model {
+            .Ok(.Some(name)) => {
+                if name.is_empty() || upstream_model(name).is_empty() {
+                    return http.Outcome.Reply(api_error(400, "invalid_model", "model must not be empty"))
+                }
+                let rewritten = rewrite_model(body_text, upstream_model(name))
+                if rewritten.is_empty() {
+                    return http.Outcome.Reply(api_error(400, "invalid_request", "body must be a JSON object"))
+                }
+                let body = std.bytes.of_str(rewritten)
+                let auth = req.header("authorization")
+                let streaming = try cursor.opt_bool("stream")
+                if streaming is .Ok(.Some(true)) {
+                    let base = if stream_upstream(name) == "b" { up_b.clone() } else { up_a.clone() }
+                    let req_up = stream_request(base, move body, auth)
+                    // pipe_chunk is stateless, so the flight id carries no
+                    // per-request state here.
+                    let flight = http.FlightId.new(0)
+                    return http.Outcome.Pipe { upstream: req_up, flight: move flight }
+                }
+                match route_for(name) {
+                    "a" => http.Outcome.Reply(forward(up_a, "a", move body, auth)),
+                    "b" => http.Outcome.Reply(forward(up_b, "b", move body, auth)),
+                    _ => {
+                        let first = forward(up_a, "a", body.clone(), auth)
+                        if should_fallback(first.status) {
+                            http.Outcome.Reply(forward(up_b, "b", move body, auth))
+                        } else {
+                            http.Outcome.Reply(first)
+                        }
+                    },
+                }
+            },
+            _ => http.Outcome.Reply(api_error(400, "invalid_request", "body must be JSON with a model field")),
         }
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+pub layer Exchange.Gw(move up_a: str, move up_b: str): http.Exchange needs { http.WorkerHandler } {
+    // Buffer plan allows up to 8 MiB so the worker's own 1 MiB check can
+    // answer with the OpenAI error shape instead of a plain framework 413.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add_with_plan(http.Method.Get, "/health", ROUTE_HEALTH, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Get, "/v1/models", ROUTE_MODELS, http.BodyPlan.Discard)?
+        b.add_with_plan(http.Method.Post, "/v1/chat/completions", ROUTE_CHAT, http.BodyPlan.Buffer { max_bytes: Option.Some(8388608) })?
+    }
+
+    fn handle(meta: http.RequestMeta, mut req: http.Request, body: http.CompletedBody) -> http.Outcome {
+        if meta.route_id == ROUTE_HEALTH {
+            http.Outcome.Reply(http.Response.json(200, Health { status: "ok", service: "bloodgate" }))
+        } else if meta.route_id == ROUTE_MODELS {
+            http.Outcome.Reply(http.Response.json(200, models()))
+        } else if meta.route_id == ROUTE_CHAT {
+            http.WorkerHandler.handle(meta, mut req, body)
+        } else {
+            http.Outcome.Reply(api_error(404, "not_found", "unknown route"))
+        }
+    }
+
+    // True incremental passthrough: each upstream chunk is pushed to the
+    // client as it arrives, never buffered whole.
+    fn pipe_chunk(_meta: http.RequestMeta, _flight: http.FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        if chunk.len() > 0u64 {
+            out.push_bytes(chunk)
+        }
+        if done { http.PullStep.Done } else { http.PullStep.More }
+    }
+}
+
+fn serve(up_a: str, up_b: str) -> u8 needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
     let port_text = std.sys.Env.var("BLOODGATE_PORT") ?? "19100"
     let port = std.num.parse_u64(port_text) ?? 19100
-    try {
-        let up_a = std.sys.Env.var("BLOODGATE_UPSTREAM_A") ?? "http://127.0.0.1:19101"
-        let up_b = std.sys.Env.var("BLOODGATE_UPSTREAM_B") ?? "http://127.0.0.1:19102"
-        let cfg = http.ClientReactorConfig.default()
-        cfg.allow_http = true
-        cfg.allow_private_ips = true
-        provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(cfg), Gateway(up_a, up_b) } {
-            std.sys.Stdio.eprintln("bloodgate listening on http://127.0.0.1:$port")
-            http.serve(port.to_u16())?
+    let pool = http.WorkerPool.new(http.WorkerConfig { offload: http.OffloadOptions { max_in_flight: 64 }, workers: 2 }) catch { err => fail err }
+    defer pool.release()
+    let (srv, handle) = http.BoundServer.bind(http.ServerConfig { addr: http.LOOPBACK, port: port.to_u16(), max_conns: 64 }) catch { err => fail err }
+    defer handle.release()
+    let pipe = http.PipeConfig { client: http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true), max_in_flight: 64 }
+    let cfg = http.ClientReactorConfig.default()
+    cfg.allow_http = true
+    cfg.allow_private_ips = true
+    let fault: str = provide { http.Client.Reactor(cfg), http.SseHub.None, WorkerHandler.Gw(up_a.clone(), up_b.clone()) } {
+        scope {
+            let workers = fork { pool.run() }
+            defer pool.close()
+            let ended: str = provide { http.WorkerLane.FromPool(pool) } {
+                provide { Exchange.Gw(up_a.clone(), up_b.clone()), http.Ticker.None, http.PipeLane.Live(pipe) } {
+                    std.sys.Stdio.eprintln("bloodgate listening on http://127.0.0.1:$port")
+                    try {
+                        srv.run()?
+                        ""
+                    } catch {
+                        std.sys.IoError { kind, .. } => "$kind",
+                        _ => "two routes conflict",
+                    }
+                }
+            }
+            pool.close()
+            workers.join_ok()
+            ended
         }
-        0
-    } catch {
-        std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("error: could not listen (is the port already in use?)")
-            1
-        },
-        conflict => {
-            std.sys.Stdio.eprintln("error: bad routes: ${conflict}")
-            2
-        },
+    }
+    if fault.len() > 0 { fail std.sys.io(.Invalid, fault) }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    provide { http.DnsLookup, std.tasks.PoolTasks } {
+        provide { http.HostLookup.Cached(300000000000) } {
+            let up_a = std.sys.Env.var("BLOODGATE_UPSTREAM_A") ?? "http://127.0.0.1:19101"
+            let up_b = std.sys.Env.var("BLOODGATE_UPSTREAM_B") ?? "http://127.0.0.1:19102"
+            try { serve(up_a, up_b)? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("error: could not listen (is the port already in use?)")
+                    1
+                },
+                _ => 2,
+            }
+        }
     }
 }
 
@@ -251,14 +319,33 @@ test "fallback only on gateway-class failures" {
     assert !should_fallback(200)
 }
 
+test "streaming picks one upstream up front" {
+    assert stream_upstream("a/gpt-x") == "a"
+    assert stream_upstream("b/claude-y") == "b"
+    assert stream_upstream("gpt-x") == "a"
+}
+
 test "health, models, and error shape without a socket" {
-    provide { Gateway("http://127.0.0.1:19101", "http://127.0.0.1:19102"), http.Client.Host } {
-        assert http.call(.Get, "/health").status == 200
-        assert http.call(.Get, "/v1/models").status == 200
-        assert http.call(.Get, "/nope").status == 404
-        let bad = http.call(.Post, "/v1/chat/completions", "Content-Type: application/json", "{oops")
-        assert bad.status == 400
-        let stream = http.call(.Post, "/v1/chat/completions", "Content-Type: application/json", r#"{"model":"a/x","stream":true}"#)
-        assert stream.status == 400
+    provide { Exchange.Gw("http://127.0.0.1:19101", "http://127.0.0.1:19102"), WorkerHandler.Gw("http://127.0.0.1:19101", "http://127.0.0.1:19102"), http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let health = http.call_exchange(http.TestReq.get("/health"))
+        assert health.status == 200u16
+        let health_body = std.text.from_utf8_slice(health.body.view_of()) ?? ""
+        assert health_body.contains("bloodgate")
+        assert http.call_exchange(http.TestReq.get("/v1/models")).status == 200u16
+        assert http.call_exchange(http.TestReq.get("/nope")).status == 404u16
+        let bad = http.call_exchange(http.TestReq.post("/v1/chat/completions").body_text("{oops"))
+        assert bad.status == 400u16
+        let bad_body = std.text.from_utf8_slice(bad.body.view_of()) ?? ""
+        assert bad_body.contains("invalid_request")
+        let empty = http.call_exchange(http.TestReq.post("/v1/chat/completions").body_text(r#"{"model":"","messages":[]}"#))
+        assert empty.status == 400u16
+        let empty_body = std.text.from_utf8_slice(empty.body.view_of()) ?? ""
+        assert empty_body.contains("invalid_model")
+        let big = Vec.new<u8>()
+        for i in 0..1048577u64 { big.push(120u8) }
+        let big_res = http.call_exchange(http.TestReq.post("/v1/chat/completions").body_bytes(big.view_of()))
+        assert big_res.status == 413u16
+        let big_body = std.text.from_utf8_slice(big_res.body.view_of()) ?? ""
+        assert big_body.contains("body_too_large")
     }
 }

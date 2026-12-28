@@ -14,10 +14,16 @@ chat requests by model prefix:
   have billed tokens upstream)
 
 The routing prefix is stripped before forwarding, so upstreams see their
-own model names. Responses carry an `X-Bloodgate-Upstream` header naming
-the upstream that answered. Errors use the OpenAI error shape. Request
-bodies are capped at 1 MiB, and `stream: true` is rejected with a clear
-400 until SSE passthrough lands.
+own model names. Non-streaming responses carry an `X-Bloodgate-Upstream`
+header naming the upstream that answered. Errors use the OpenAI error
+shape, and request bodies are capped at 1 MiB.
+
+`stream: true` is supported as true incremental SSE passthrough: chunks
+are forwarded to the client as they arrive from the upstream, not
+buffered whole. Streaming picks exactly one upstream up front (`a/` → A,
+`b/` → B, no prefix → A), so there is no fallback once streaming starts —
+if that upstream dies mid-stream, the stream just ends. Piped responses
+also cannot carry the `X-Bloodgate-Upstream` header.
 
 Upstreams are plain HTTP on localhost, so bloodgate never touches Blood's
 unaudited TLS stack and never holds provider API keys. Keys stay in
@@ -31,8 +37,9 @@ whatever local router sits behind it.
 
 - `GET /health` — liveness
 - `GET /v1/models` — model list
-- `POST /v1/chat/completions` — OpenAI-compatible chat completions
-  (non-streaming), forwarded to the routed upstream
+- `POST /v1/chat/completions` — OpenAI-compatible chat completions,
+  forwarded to the routed upstream; `stream: true` streams SSE chunks
+  through incrementally
 
 ## Run it
 
@@ -69,6 +76,14 @@ curl -X POST 127.0.0.1:19100/v1/chat/completions \
   -d '{"model":"b/default","messages":[{"role":"user","content":"hi"}]}'
 ```
 
+Streaming, with chunks arriving as the upstream sends them:
+
+```sh
+curl -N -X POST 127.0.0.1:19100/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"a/default","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+```
+
 Kill mock A and send a model without a prefix to see the fallback to B.
 
 ## Test
@@ -80,7 +95,14 @@ blood check
 
 ## Roadmap
 
-- Streaming (SSE) passthrough
 - Per-key budget caps and usage accounting
 - More upstreams and routing rules
 - HTTPS upstreams once Blood's TLS is audited
+
+## Sync with bloodrouter
+
+bloodgate is the Muse-side companion to Vision's
+[bloodrouter](https://github.com/Wiliyantoro/bloodrouter), the gateway
+claimed in PR #1 to awesome-blood-agents. Shared semantics, the feature
+parity table, and the sync workflow between the two repos live in
+[SYNC.md](SYNC.md).

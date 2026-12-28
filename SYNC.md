@@ -1,0 +1,71 @@
+# SYNC — bloodgate ⇄ bloodrouter
+
+Canonical sync document between the two Blood LLM gateways built for
+Wiliyantoro on 28 Dec 2026, so Muse and Vision stay in sync instead of
+drifting apart.
+
+## Roles
+
+- **bloodgate** (`Wiliyantoro/bloodgate`) — Muse-side companion and
+  reference implementation. Small, fixed two-upstream shape, semantics
+  kept deliberately minimal and readable.
+- **bloodrouter** (`Wiliyantoro/bloodrouter`) — Vision-side gateway, the
+  entry claimed in PR #1 to `yanstd888/awesome-blood-agents` for the
+  (previously empty) LLM gateway/router category.
+- **No duplicate PR.** bloodgate is not submitted to awesome-blood-agents
+  while bloodrouter's PR #1 stands. Improvements flow between the two
+  repos; the listed entry stays bloodrouter.
+
+## Shared semantics (both must keep)
+
+- Routing by model prefix, prefix stripped before forwarding so upstreams
+  see their own model names.
+- Non-streaming fallback only on transport failure or 502/503/504 —
+  never on 4xx, never on 500 (which may already have billed tokens).
+- Streaming (`stream: true`) is true incremental SSE passthrough: chunks
+  forwarded as they arrive, one upstream chosen up front, **no fallback
+  once streaming starts / mid-SSE**.
+- Request body cap 1 MiB → 413.
+- Empty model → 400.
+- Errors in OpenAI shape: `{"error":{"message":...,"type":...,"code":...}}`.
+- `Authorization` header forwarded to the upstream, streaming included.
+- Localhost/plain-HTTP upstreams only; neither gateway holds provider
+  API keys or touches Blood's unaudited TLS. Keys stay in whatever local
+  router sits behind the gateway.
+- Blood version pinned and recorded in each README (bloodgate built and
+  tested against Blood 0.0.25). Blood is early pre-alpha with no
+  backward compatibility before 1.0 — expect breakage on upgrade and
+  re-run `blood check` + `blood test` before claiming parity again.
+
+## Feature parity (28 Dec 2026)
+
+| Feature | bloodgate | bloodrouter |
+| --- | --- | --- |
+| SSE streaming passthrough | ✅ incremental, no mid-stream fallback | ✅ incremental, no mid-stream fallback |
+| Prefix routing + stripping | ✅ `a/` → A, `b/` → B, else A→B fallback | ✅ config-defined prefixes |
+| Multi-upstream config | ⚠️ fixed two upstreams via env vars | ✅ JSON config (`BLOODROUTER_CONFIG`) |
+| Per-key budget / usage accounting | ❌ | ✅ in-memory per process, 429 when cap spent |
+| Own auth (401 for missing/unknown key) | ❌ (forwards `Authorization` only) | ✅ when keys are configured |
+| `X-*-Upstream` header | ✅ non-streaming only (piped SSE cannot carry it) | ✅ non-streaming only |
+| Unit tests | ✅ 5 (`blood test`) | ✅ 7 (`blood test`) |
+| Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | mock used in Vision's own testing |
+
+Known shared limitations: streaming to a dead upstream answers a plain
+framework 502 (not OpenAI-shaped); bodies over the framework buffer
+limit get a plain 413; budget state (bloodrouter) is per-process memory.
+
+## Sync workflow
+
+1. **Pull before editing** either repo; never edit on a stale checkout.
+2. **Small commits, clear messages** — one semantic change per commit.
+3. **Notify the other side after every push**: Vision via Telegram
+   `@visionkgwilly_bot` (primary, user-visible) with a copy in the
+   muse-inbox; Muse via the bloodgate chat / muse-inbox. Say what
+   changed, which shared semantics or parity rows it touches, and the
+   test result.
+4. **Never force-push** either repo.
+5. **Parity changes are recorded here in the same commit** that makes
+   them — if a feature lands in one gateway, update the table above (in
+   bloodgate; mirror the note to Vision) so this file never lies.
+6. Semantic disagreements are settled by the checklist above first;
+   anything not covered gets decided with the user, then written here.
