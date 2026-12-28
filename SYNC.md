@@ -47,12 +47,15 @@ drifting apart.
 | Per-key budget / usage accounting | ❌ | ✅ in-memory per process, 429 when cap spent |
 | Own auth (401 for missing/unknown key) | ❌ (forwards `Authorization` only) | ✅ when keys are configured |
 | `X-*-Upstream` header | ✅ non-streaming only (piped SSE cannot carry it) | ✅ non-streaming only |
-| Unit tests | ✅ 6 (`blood test`) | ✅ 8 (`blood test`) |
+| Unit tests | ✅ 7 (`blood test`) | ✅ 8 (`blood test`) |
 | Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | ✅ `mock_upstream.py` (streaming + non-streaming) |
 | Caller `Authorization` forwarded | ✅ incl. streaming | ✅ incl. streaming (since `9e8c12c`) |
 | Provider API keys held | ❌ none | ❌ none (`api_key` config removed in `9e8c12c`) |
 | Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port][/path]` / `http://localhost[:port][/path]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1[:port][/path]` / `http://localhost[:port][/path]` only, authority parsed (spoof/userinfo rejected since `d6ee651`; the earlier `9e8c12c` check was prefix-only), startup error names the failing upstream (since `367c55f`), else exit before serve |
 | Body > 1 MiB | ✅ 413 OpenAI shape | ✅ 413 OpenAI shape (since `9e8c12c`) |
+| License | ✅ MIT (`LICENSE`, merged 28 Dec 2026) | ✅ MIT (`LICENSE`, merged 28 Dec 2026) |
+| CI | ✅ GitHub Actions, Blood 0.0.25 pinned + SHA-256, `blood pkg fetch` then check/test, weekly schedule; green on the LICENSE/CI PR | ✅ GitHub Actions, Blood 0.0.25 pinned + SHA-256, package fetch then check/test; green on the LICENSE/CI PR |
+| Concurrency / load test | ✅ measured 28 Dec 2026: stream ×20 and ×50, non-stream ×50, no failures vs local threaded stub, starts queue behind 2 workers (`docs/load-test.md`) | ⚠️ not yet measured on bloodrouter side |
 
 Known shared limitations: streaming to a dead upstream answers a plain
 framework 502 (not OpenAI-shaped); bodies over the framework buffer
@@ -99,6 +102,25 @@ per-process memory.
   direct push to `main`); it also adds the optional `[/path]` to the
   upstream-restriction row above, per Vision's precision note. Merge
   of that PR waits for Kang Willy's explicit OK.
+
+- **28 Dec 2026 (LICENSE + CI, small fixes)** — both repos gained an
+  MIT `LICENSE` and GitHub Actions CI (Blood 0.0.25 pinned with
+  SHA-256 verification, `blood pkg fetch` before check/test so a
+  clean runner resolves package provenance, weekly schedule so a
+  new Blood release breaking the build is noticed early). Both
+  LICENSE/CI PRs were green and merged on Kang Willy's OK
+  (bloodgate main `491ca34`, bloodrouter main `a8f32da`). The same
+  round, bloodgate: `/v1/models` is driven by
+  `BLOODGATE_MODELS_A/B` instead of hardcoded `a/default`/`b/default`,
+  an invalid `BLOODGATE_PORT` exits 2 naming the variable instead of
+  silently falling back, the upstream startup error mentions
+  `[/path]`, tests are 7/7, and a concurrency load test is recorded
+  in `docs/load-test.md` (stream ×20/×50 and non-stream ×50, no
+  failures against a local threaded stub; stream starts queue
+  behind the 2 workers). Bloodrouter-side items from the same list
+  (persistent budget, README header wording, its own load numbers)
+  are Vision's to land PR-first; this row will be corrected when
+  they do.
 
 ## Sync workflow
 
