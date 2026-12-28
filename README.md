@@ -1,5 +1,16 @@
 # bloodgate
 
+> **Historical reference — development has moved.**
+> bloodgate was the small reference/mirror gateway built alongside
+> [bloodrouter](https://github.com/Wiliyantoro/bloodrouter). On
+> 28 Dec 2026 the two projects were consolidated: **bloodrouter is the
+> canonical gateway** (it is the verified LLM gateway entry in
+> [awesome-blood-agents](https://github.com/yanstd888/awesome-blood-agents)),
+> and development continues there. This repository will be archived
+> read-only; the code stays readable and forkable under its MIT license,
+> but no new features or fixes will land here. See `SYNC.md` for the
+> final consolidation record.
+
 An OpenAI-compatible LLM gateway/router written in [Blood](https://blood-lang.org),
 Anomaly's memory-safe systems language.
 
