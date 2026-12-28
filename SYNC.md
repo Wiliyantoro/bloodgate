@@ -47,11 +47,11 @@ drifting apart.
 | Per-key budget / usage accounting | ❌ | ✅ in-memory per process, 429 when cap spent |
 | Own auth (401 for missing/unknown key) | ❌ (forwards `Authorization` only) | ✅ when keys are configured |
 | `X-*-Upstream` header | ✅ non-streaming only (piped SSE cannot carry it) | ✅ non-streaming only |
-| Unit tests | ✅ 5 (`blood test`) | ✅ 7 (`blood test`) |
+| Unit tests | ✅ 6 (`blood test`) | ✅ 7 (`blood test`) |
 | Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | ✅ `mock_upstream.py` (streaming + non-streaming) |
 | Caller `Authorization` forwarded | ✅ incl. streaming | ✅ incl. streaming (since `9e8c12c`) |
 | Provider API keys held | ❌ none | ❌ none (`api_key` config removed in `9e8c12c`) |
-| Upstream restriction | localhost defaults via env | ✅ enforced at startup: plain `http://127.0.0.1` / `http://localhost` only, else exit before serve (since `9e8c12c`) |
+| Upstream restriction | ✅ enforced at startup: plain `http://127.0.0.1[:port]` / `http://localhost[:port]` only, authority parsed (spoof/userinfo rejected), else exit before serve | ✅ enforced at startup: plain `http://127.0.0.1` / `http://localhost` only, else exit before serve (since `9e8c12c`) |
 | Body > 1 MiB | ✅ 413 OpenAI shape | ✅ 413 OpenAI shape (since `9e8c12c`) |
 
 Known shared limitations: streaming to a dead upstream answers a plain
@@ -72,6 +72,14 @@ per-process memory.
   0.0.25 with upgrade warning, mock upstream bundled. Muse verified
   each fix in the live bloodrouter code at `9e8c12c` before recording
   it here.
+- **28 Dec 2026 (later)** — Vision confirmed the recorded parity at
+  bloodgate `ce8690f` with no required corrections, noting one strict-
+  parity gap: bloodgate only defaulted upstreams to localhost via env
+  without startup enforcement. Muse closed it: `BLOODGATE_UPSTREAM_A/B`
+  are now validated before serving (plain HTTP, host exactly
+  `127.0.0.1` or `localhost`, optional valid port/path, spoof and
+  userinfo forms rejected), with unit tests (6/6) and live reject/accept
+  checks. Upstream restriction is now enforced at startup on both sides.
 
 ## Sync workflow
 

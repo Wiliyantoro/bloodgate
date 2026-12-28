@@ -108,6 +108,45 @@ pub fn rewrite_model(body: str, new_model: str) -> str {
     }
 }
 
+/// Upstream bases must be plain HTTP on localhost, enforced at startup
+/// (parity with bloodrouter since 9e8c12c). The authority is parsed
+/// properly, not prefix-matched, so spoofs like
+/// http://127.0.0.1.evil.com, http://localhost.evil.com and
+/// http://127.0.0.1@evil.com are rejected. Accepted shape:
+/// http://127.0.0.1[:port][/path] or http://localhost[:port][/path],
+/// no userinfo, query, or fragment.
+pub fn valid_upstream_base(base: str) -> bool {
+    if !base.starts_with("http://") { return false }
+    let raw = std.bytes.of_str(base)
+    for i in 0..raw.len() {
+        let c = raw[i]
+        if c <= 32u8 || c == 127u8 || c == 92u8 { return false }
+    }
+    let rest = base[7..base.len()].clone()
+    if rest.is_empty() { return false }
+    if rest.contains("@") || rest.contains("?") || rest.contains("#") { return false }
+    let auth_end = std.text.find(rest, "/") ?? rest.len()
+    let authority = rest[0..auth_end].clone()
+    if authority.is_empty() { return false }
+    let colon = std.text.find(authority, ":") ?? authority.len()
+    let host = authority[0..colon].clone()
+    if host != "127.0.0.1" && host != "localhost" { return false }
+    if colon < authority.len() {
+            let port_text = authority[colon + 1..authority.len()].clone()
+            if port_text.is_empty() || port_text.contains(":") { return false }
+            let digits = std.bytes.of_str(port_text)
+            for i in 0..digits.len() {
+                let c = digits[i]
+                if c < 48u8 || c > 57u8 { return false }
+            }
+            let port = std.num.parse_u64(port_text) ?? 0
+            if port == 0 || port > 65535 { return false }
+            true
+    } else {
+        true
+    }
+}
+
 pub fn models() -> ModelList {
     ModelList {
         object: "list",
@@ -283,6 +322,14 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.Env, std.sys.Stdio } fails { s
         provide { http.HostLookup.Cached(300000000000) } {
             let up_a = std.sys.Env.var("BLOODGATE_UPSTREAM_A") ?? "http://127.0.0.1:19101"
             let up_b = std.sys.Env.var("BLOODGATE_UPSTREAM_B") ?? "http://127.0.0.1:19102"
+            if !valid_upstream_base(up_a) {
+                std.sys.Stdio.eprintln("error: BLOODGATE_UPSTREAM_A must be plain HTTP on localhost (http://127.0.0.1[:port] or http://localhost[:port]), got: $up_a")
+                return 2
+            }
+            if !valid_upstream_base(up_b) {
+                std.sys.Stdio.eprintln("error: BLOODGATE_UPSTREAM_B must be plain HTTP on localhost (http://127.0.0.1[:port] or http://localhost[:port]), got: $up_b")
+                return 2
+            }
             try { serve(up_a, up_b)? } catch {
                 std.sys.IoError { .. } => {
                     std.sys.Stdio.eprintln("error: could not listen (is the port already in use?)")
@@ -323,6 +370,27 @@ test "streaming picks one upstream up front" {
     assert stream_upstream("a/gpt-x") == "a"
     assert stream_upstream("b/claude-y") == "b"
     assert stream_upstream("gpt-x") == "a"
+}
+
+test "upstream base must be plain HTTP on localhost" {
+    assert valid_upstream_base("http://127.0.0.1:19101")
+    assert valid_upstream_base("http://127.0.0.1:19102")
+    assert valid_upstream_base("http://localhost:8080")
+    assert valid_upstream_base("http://localhost")
+    assert valid_upstream_base("http://127.0.0.1:8080/api")
+    assert !valid_upstream_base("")
+    assert !valid_upstream_base("https://127.0.0.1:19101")
+    assert !valid_upstream_base("http://example.com:8080")
+    assert !valid_upstream_base("http://0.0.0.0:8080")
+    assert !valid_upstream_base("http://127.0.0.1.evil.com")
+    assert !valid_upstream_base("http://localhost.evil.com:8080")
+    assert !valid_upstream_base("http://127.0.0.1@evil.com")
+    assert !valid_upstream_base("http://user:pass@localhost:8080")
+    assert !valid_upstream_base("http://localhost:0")
+    assert !valid_upstream_base("http://localhost:65536")
+    assert !valid_upstream_base("http://localhost:abc")
+    assert !valid_upstream_base("http://localhost:")
+    assert !valid_upstream_base("localhost:8080")
 }
 
 test "health, models, and error shape without a socket" {

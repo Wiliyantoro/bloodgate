@@ -25,9 +25,12 @@ buffered whole. Streaming picks exactly one upstream up front (`a/` → A,
 if that upstream dies mid-stream, the stream just ends. Piped responses
 also cannot carry the `X-Bloodgate-Upstream` header.
 
-Upstreams are plain HTTP on localhost, so bloodgate never touches Blood's
-unaudited TLS stack and never holds provider API keys. Keys stay in
-whatever local router sits behind it.
+Upstreams are plain HTTP on localhost, enforced at startup: each
+upstream base must be `http://127.0.0.1[:port][/path]` or
+`http://localhost[:port][/path]` (no userinfo, query, or fragment), or
+bloodgate exits with an error before listening. So bloodgate never
+touches Blood's unaudited TLS stack and never holds provider API keys.
+Keys stay in whatever local router sits behind it.
 
 > Blood is early pre-alpha with no backward compatibility before 1.0, and
 > its cryptography and TLS are unaudited. bloodgate is an experiment, not
@@ -56,8 +59,8 @@ Configuration is by environment variable:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `BLOODGATE_PORT` | `19100` | listen port (127.0.0.1 only) |
-| `BLOODGATE_UPSTREAM_A` | `http://127.0.0.1:19101` | upstream A base URL |
-| `BLOODGATE_UPSTREAM_B` | `http://127.0.0.1:19102` | upstream B base URL |
+| `BLOODGATE_UPSTREAM_A` | `http://127.0.0.1:19101` | upstream A base URL (plain HTTP localhost only, enforced at startup) |
+| `BLOODGATE_UPSTREAM_B` | `http://127.0.0.1:19102` | upstream B base URL (plain HTTP localhost only, enforced at startup) |
 
 Try it with the bundled mock upstreams:
 
