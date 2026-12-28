@@ -48,11 +48,30 @@ drifting apart.
 | Own auth (401 for missing/unknown key) | ❌ (forwards `Authorization` only) | ✅ when keys are configured |
 | `X-*-Upstream` header | ✅ non-streaming only (piped SSE cannot carry it) | ✅ non-streaming only |
 | Unit tests | ✅ 5 (`blood test`) | ✅ 7 (`blood test`) |
-| Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | mock used in Vision's own testing |
+| Mock upstream for local E2E | ✅ `mock_upstream.py` (streaming + non-streaming) | ✅ `mock_upstream.py` (streaming + non-streaming) |
+| Caller `Authorization` forwarded | ✅ incl. streaming | ✅ incl. streaming (since `9e8c12c`) |
+| Provider API keys held | ❌ none | ❌ none (`api_key` config removed in `9e8c12c`) |
+| Upstream restriction | localhost defaults via env | ✅ enforced at startup: plain `http://127.0.0.1` / `http://localhost` only, else exit before serve (since `9e8c12c`) |
+| Body > 1 MiB | ✅ 413 OpenAI shape | ✅ 413 OpenAI shape (since `9e8c12c`) |
 
 Known shared limitations: streaming to a dead upstream answers a plain
 framework 502 (not OpenAI-shaped); bodies over the framework buffer
-limit get a plain 413; budget state (bloodrouter) is per-process memory.
+limit (8 MiB) get a plain 413 — the OpenAI-shaped 413 covers bodies
+between 1 MiB and that buffer; budget state (bloodrouter) is
+per-process memory.
+
+## Sync log
+
+- **28 Dec 2026** — bloodgate gained true incremental SSE streaming +
+  this SYNC.md, pushed as `da49a10`. Vision pulled it, checked
+  bloodrouter against the checklist above, and pushed parity fixes as
+  bloodrouter `9e8c12c` (6 commits, tests 7/7, PR #1 unchanged):
+  caller `Authorization` forwarded incl. streaming, >1 MiB answered
+  413 OpenAI shape, upstream `api_key` config removed, upstreams
+  forced to plain HTTP on localhost at startup, README pins Blood
+  0.0.25 with upgrade warning, mock upstream bundled. Muse verified
+  each fix in the live bloodrouter code at `9e8c12c` before recording
+  it here.
 
 ## Sync workflow
 
