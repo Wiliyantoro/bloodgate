@@ -47,6 +47,9 @@ jobs:
       - name: Blood version
         run: blood --version
 
+      - name: Fetch package dependencies
+        run: blood pkg fetch
+
       - name: Check
         run: blood check
 
