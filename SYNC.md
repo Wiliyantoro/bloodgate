@@ -122,6 +122,26 @@ per-process memory.
   are Vision's to land PR-first; this row will be corrected when
   they do.
 
+- **28 Dec 2026 (consolidation — final entry)** — Kang Willy ordered
+  consolidation: **bloodrouter is the canonical gateway, bloodgate is
+  archived as a historical reference.** The awesome-blood-agents PR #1
+  was merged by the maintainer the same day and the bloodrouter entry
+  is marked **verified** (not claimed), with the list count updated to
+  36 by the maintainer. Bloodrouter main `e7155ff` now carries the
+  small-fixes round (header wording, invalid-port exit 2, `[/path]`
+  startup error), persistent per-key budget (atomic JSON file, key
+  hashes only, caps survive restart), and its concurrent-streaming
+  smoke numbers (20/20 and 50/50), all landed PR-first with green CI
+  and merged on Kang Willy's OK. Bloodgate's unique assets — the load
+  test script and results (`tools/load_test.py`, `docs/load-test.md`)
+  and the env-driven `/v1/models` (`BLOODGATE_MODELS_A/B`) — are being
+  ported to bloodrouter in a companion PR; anything not ported stays
+  readable here. The parity table above is **frozen** as of this entry:
+  it records the state at consolidation and will not be updated again.
+  This repository will be archived read-only once the port PR merges;
+  the code remains forkable under MIT. Future gateway work, Blood
+  version bumps, and CI upkeep happen in bloodrouter only.
+
 ## Sync workflow
 
 1. **Pull before editing** either repo; never edit on a stale checkout.
