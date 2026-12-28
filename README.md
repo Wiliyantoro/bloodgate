@@ -109,3 +109,7 @@ bloodgate is the Muse-side companion to Vision's
 claimed in PR #1 to awesome-blood-agents. Shared semantics, the feature
 parity table, and the sync workflow between the two repos live in
 [SYNC.md](SYNC.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
